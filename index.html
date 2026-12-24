@@ -62,9 +62,9 @@
 <video id="bgVideo" src="my_video.mp4" playsinline muted preload="auto" style="display:none;"></video>
 
 <script>
-const PHOTO_PATH = 'myphoto.png';
+const PHOTO_PATH = 'rename.jpg';
 const VIDEO_PATH = 'my_video.mp4';
-const VIDEO_LOOPS_BEFORE_PHOTO = 2;   // Play video twice before switching to photo
+const VIDEO_DISPLAY_DURATION = 4000;  // Move to photo after 4 seconds
 const PHOTO_DISPLAY_DURATION = 15000; // 15 seconds
 const TRANSITION_DURATION = 1.2;      // 1.2s smooth crossfade + subtle zoom
 const POINTER_HOLD_DELAY = 1500;      // Wait 1.5s after cursor stops moving
@@ -73,7 +73,7 @@ const EYE_X_RATIO = 0.50;
 const EYE_Y_RATIO = 0.36;
 const INTRO_ZOOM = 4.2;
 
-// Idle animation settings (triggers after 4 seconds of no movement)
+// Idle animation settings (only runs in photo mode, after 4 seconds of no movement)
 const IDLE_DELAY = 4000;
 const IDLE_ANIMS = ['typewriter', 'tornado', 'scatter', 'rain'];
 let lastActivity = performance.now();
@@ -87,7 +87,6 @@ let tiles = [];
 let currentMode = 'video';
 let modeStartTime = performance.now();
 let videoReady = false;
-let videoPlayCount = 0;
 let transitioning = false;
 let transitionStart = 0;
 let transitionFrom = null; // 'video' or 'photo'
@@ -218,7 +217,6 @@ function startTransition(fromMode, toMode) {
 }
 
 function switchToVideo() {
-  videoPlayCount = 0;
   video.currentTime = 0;
   video.play().then(() => {
     tryPlayMusic();
@@ -234,6 +232,7 @@ function switchToPhoto() {
 video.addEventListener('canplay', () => {
   videoReady = true;
   if (currentMode === 'video') {
+    modeStartTime = performance.now();
     video.play().then(() => {
       tryPlayMusic();
     }).catch(() => {});
@@ -244,24 +243,10 @@ video.addEventListener('play', () => {
   tryPlayMusic();
 });
 
+// When video ends, move directly to photo without looping
 video.addEventListener('ended', () => {
-  videoPlayCount++;
-  if (videoPlayCount < VIDEO_LOOPS_BEFORE_PHOTO) {
-    video.currentTime = 0;
-    video.play().then(() => {
-      tryPlayMusic();
-    }).catch(() => {});
-  } else {
-    videoPlayCount = 0;
-    const isMoving = pointer.active || (performance.now() - lastActivity < POINTER_HOLD_DELAY);
-    if (isMoving) {
-      pendingSwitch = 'photo';
-      // Keep the video playing softly in place until the cursor settles
-      video.currentTime = 0;
-      video.play().catch(() => {});
-    } else {
-      switchToPhoto();
-    }
+  if (currentMode === 'video' && !transitioning) {
+    switchToPhoto();
   }
 });
 
@@ -386,17 +371,19 @@ function buildPortrait() {
 
   const baseFont = Math.max(3.8, Math.min(5.0, drawW / 120));
   const fontSize = baseFont * HI_RES;
-  const rowStep = (baseFont * 0.98) * HI_RES;
+  const rowStep = (baseFont * 0.85) * HI_RES; // Tighter vertical spacing
   const fontStr = `700 ${fontSize}px 'Inter', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Arabic', 'Noto Sans KR', 'Noto Sans JP', sans-serif`;
 
   bwCtx.fillStyle = '#000';
   bwCtx.fillRect(0, 0, hW, hH);
   bwCtx.font = fontStr;
+  bwCtx.letterSpacing = `${-0.02 * fontSize}px`;
   bwCtx.textBaseline = 'top';
   bwCtx.fillStyle = '#ffffff';
 
   skinTextCtx.clearRect(0, 0, hW, hH);
   skinTextCtx.font = fontStr;
+  skinTextCtx.letterSpacing = `${-0.02 * fontSize}px`;
   skinTextCtx.textBaseline = 'top';
   skinTextCtx.fillStyle = '#ffffff';
 
@@ -407,7 +394,7 @@ function buildPortrait() {
       const phrase = PHRASES_12[idx % PHRASES_12.length];
       bwCtx.fillText(phrase, x, y);
       skinTextCtx.fillText(phrase, x, y);
-      x += bwCtx.measureText(phrase).width + (baseFont * 0.64) * HI_RES;
+      x += bwCtx.measureText(phrase).width + (baseFont * 0.30) * HI_RES; // Tighter horizontal spacing
       idx++;
     }
   }
@@ -482,7 +469,12 @@ function render(now) {
 
   const isInteracting = pointer.active || (now - lastActivity < POINTER_HOLD_DELAY);
 
-  // If a switch was delayed because the cursor was moving, execute it once they stop
+  // Move from video to photo after 4 seconds (no looping)
+  if (!transitioning && currentMode === 'video' && (now - modeStartTime >= VIDEO_DISPLAY_DURATION)) {
+    switchToPhoto();
+  }
+
+  // If a photo -> video switch was delayed because the cursor was moving, execute it once they stop
   if (!transitioning && pendingSwitch && !isInteracting) {
     const next = pendingSwitch;
     pendingSwitch = null;
@@ -522,12 +514,6 @@ function render(now) {
       videoBwCtx.filter = 'grayscale(100%) contrast(148%) brightness(105%)';
       videoBwCtx.drawImage(videoColorCanvas, 0, 0, hW, hH);
       videoBwCtx.filter = 'none';
-
-      // 3. Downscale to 1x animCanvas strictly for smooth idle tile animations
-      if (idleActive) {
-        animCtx.globalCompositeOperation = 'source-over';
-        animCtx.drawImage(videoBwCanvas, 0, 0, drawW, drawH);
-      }
 
       activeFullCanvas = videoBwCanvas;
     } else if (currentMode === 'photo') {
@@ -596,11 +582,12 @@ function render(now) {
         resetIdle();
       }
     } else {
-      if (!pointer.active && !idleActive && (now - lastActivity > IDLE_DELAY)) {
+      // Only trigger idle animations in photo mode (never during video)
+      if (currentMode === 'photo' && !pointer.active && !idleActive && (now - lastActivity > IDLE_DELAY)) {
         pickNextIdleAnim(now);
       }
 
-      if (idleActive) {
+      if (currentMode === 'photo' && idleActive) {
         const elapsed = (now - idleStartTime) / 1000;
         const mode = IDLE_ANIMS[idleAnimIndex];
 
